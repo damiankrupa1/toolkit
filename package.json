@@ -1,0 +1,7 @@
+{
+  "name": "shop-toolkit",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A CLI for generating and managing Nuxt + Medusa + Payload e-commerce projects.",
+  "type": "module"
+}
