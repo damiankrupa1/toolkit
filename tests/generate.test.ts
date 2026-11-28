@@ -166,6 +166,35 @@ describe('cms create (from fixture starter)', () => {
   });
 });
 
+describe('install step', () => {
+  it('runs pnpm install --frozen-lockfile in every service directory, quietly and with --verbose', async () => {
+    // A stand-in pnpm records where and how it was called, so no network or real install is needed.
+    const bin = tempDir();
+    const log = join(bin, 'calls.log');
+    writeFileSync(join(bin, 'pnpm'), `#!/bin/sh\necho "$PWD $@" >> "${log}"\n`, { mode: 0o755 });
+    const env = { ...fixtureEnv(), PATH: `${bin}:${process.env.PATH}` };
+    for (const verbose of [false, true]) {
+      const dir = join(tempDir(), 'p');
+      const result = await generateProject({
+        dir,
+        name: 'p',
+        type: 'shop',
+        install: true,
+        git: false,
+        logger: captureLogger({ verbose }).logger,
+        toolkitVersion: '1',
+        env,
+      });
+      expect(result.installed).toBe(true);
+    }
+    const calls = readFileSync(log, 'utf8').trim().split('\n');
+    expect(calls).toHaveLength(4);
+    expect(calls.every((line) => line.endsWith('install --frozen-lockfile'))).toBe(true);
+    expect(calls[0]).toContain('/storefront ');
+    expect(calls[1]).toContain('/backend ');
+  });
+});
+
 describe('safety', () => {
   it('refuses to write into a directory that is not empty and leaves it untouched', async () => {
     const dir = tempDir();

@@ -136,6 +136,7 @@ export async function generateProject(options: GenerateOptions): Promise<Generat
         await run('pnpm', ['install', '--frozen-lockfile'], {
           cwd: join(dir, id),
           stdio: logger.verbose ? 'inherit' : 'pipe',
+          ...(options.env ? { env: options.env } : {}),
         });
       }
       installed = true;

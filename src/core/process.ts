@@ -8,7 +8,12 @@ export async function run(
   options: Options = {},
 ): Promise<{ stdout: string; stderr: string }> {
   try {
-    const result = await execa(file, [...args], { stdin: 'ignore', ...options });
+    // `stdin` and `stdio` cannot be combined: only default stdin when the caller did not choose `stdio`.
+    const result = await execa(
+      file,
+      [...args],
+      options.stdio === undefined ? { stdin: 'ignore', ...options } : options,
+    );
     return { stdout: String(result.stdout ?? ''), stderr: String(result.stderr ?? '') };
   } catch (error) {
     const reason = error instanceof Error ? error.message.split('\n')[0] : String(error);
