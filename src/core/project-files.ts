@@ -1,0 +1,191 @@
+import type { ServiceId } from '../modules/secrets/catalog.js';
+
+/** Files written at the root of a generated project. Plain text, no template engine (decision 0001). */
+
+export interface ProjectLayout {
+  name: string;
+  services: readonly ServiceId[];
+  ports: Record<ServiceId, number>;
+}
+
+export const dbName = (name: string, service: 'backend' | 'cms'): string =>
+  `${name.replace(/-/g, '_')}_${service === 'backend' ? 'medusa' : 'cms'}`;
+
+export function rootGitignore(): string {
+  return `node_modules/
+dist/
+.output/
+.nuxt/
+.next/
+.medusa/
+coverage/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+
+# Secrets: never commit real environment files
+.env
+.env.*
+!.env.example
+`;
+}
+
+/** Non-secret local-development values written into every service's \`.env.example\` and \`.env\`. */
+export function derivedEnv(service: ServiceId, layout: ProjectLayout): Record<string, string> {
+  const { name, ports, services } = layout;
+  const has = (id: ServiceId): boolean => services.includes(id);
+  const local = (id: ServiceId): string => `http://localhost:${ports[id]}`;
+  switch (service) {
+    case 'backend':
+      return {
+        DATABASE_URL: `postgres://postgres:postgres@localhost:5432/${dbName(name, 'backend')}`,
+        REDIS_URL: 'redis://localhost:6379',
+        STORE_CORS: has('storefront') ? local('storefront') : '',
+        ...(has('cms') ? { PAYLOAD_PUBLIC_URL: local('cms') } : {}),
+      };
+    case 'storefront':
+      return {
+        NUXT_PUBLIC_SITE_URL: local('storefront'),
+        ...(has('backend') ? { NUXT_PUBLIC_MEDUSA_BACKEND_URL: local('backend') } : {}),
+        ...(has('cms') ? { NUXT_PUBLIC_PAYLOAD_URL: local('cms') } : {}),
+      };
+    case 'cms':
+      return {
+        DATABASE_URL: `postgresql://postgres:postgres@localhost:5432/${dbName(name, 'cms')}`,
+        PAYLOAD_PUBLIC_SERVER_URL: local('cms'),
+        ...(has('storefront') ? { STOREFRONT_URL: local('storefront') } : {}),
+      };
+  }
+}
+
+export function dockerCompose(layout: ProjectLayout): string {
+  const { services } = layout;
+  const redis = services.includes('backend')
+    ? `
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+`
+    : '';
+  const firstDb = services.includes('backend') ? dbName(layout.name, 'backend') : dbName(layout.name, 'cms');
+  return `# Local development infrastructure only. The credentials below are for this machine; they are bound to
+# 127.0.0.1 and must never be reused anywhere else. Production needs a managed PostgreSQL${services.includes('backend') ? ', Redis' : ''} and its own secrets.
+name: ${layout.name}
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ${firstDb}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+${redis}
+volumes:
+  postgres_data:${services.includes('backend') ? '\n  redis_data:' : ''}
+`;
+}
+
+/** Creates the second database when both a backend and a CMS share one PostgreSQL. */
+export function postgresInit(layout: ProjectLayout): string {
+  return layout.services.includes('backend') && layout.services.includes('cms')
+    ? `CREATE DATABASE ${dbName(layout.name, 'cms')};\n`
+    : '-- Nothing to create: the database named in docker-compose.yml is created by the image.\n';
+}
+
+export function readme(layout: ProjectLayout): string {
+  const { name, services, ports } = layout;
+  const has = (id: ServiceId): boolean => services.includes(id);
+  const steps: string[] = ['docker compose up -d   # PostgreSQL' + (has('backend') ? ' and Redis' : '')];
+  if (has('backend')) {
+    steps.push(
+      '',
+      '# Backend (http://localhost:' + ports.backend + ')',
+      'cd backend',
+      'pnpm install',
+      'pnpm migrate',
+      'pnpm exec medusa user -e you@example.com -p <a password>   # admin user',
+      'pnpm dev',
+    );
+  }
+  if (has('cms')) {
+    steps.push(
+      '',
+      '# CMS (http://localhost:' + ports.cms + '/admin; the first account you create is the admin)',
+      has('backend') ? 'cd ../cms' : 'cd cms',
+      'pnpm install',
+      'pnpm migrate',
+      'pnpm dev',
+    );
+  }
+  if (has('storefront')) {
+    steps.push(
+      '',
+      '# Storefront (http://localhost:' + ports.storefront + ')',
+      has('backend') || has('cms') ? 'cd ../storefront' : 'cd storefront',
+      'pnpm install',
+      'pnpm dev',
+    );
+  }
+  const list = services.map((id) => `- \`${id}/\``).join('\n');
+  return `# ${name}
+
+Generated by Shop Toolkit. This project does not need the toolkit to run; \`.toolkit.json\` only records where each part came from.
+
+${list}
+
+## Run it locally
+
+Requires Node 22.13+ and pnpm 11 (\`corepack enable\`), and Docker for the database.
+
+\`\`\`bash
+${steps.join('\n')}
+\`\`\`
+
+Each service is an independent project with its own \`package.json\` and lockfile.
+
+## Secrets
+
+\`.env\` files hold the generated secrets and are git-ignored; \`.env.example\` lists every variable without values. Credentials of third parties (Stripe, InPost, S3, Sentry) are blank: fill them in. Check the result at any time with \`shop doctor\` (from this directory).
+${
+  has('storefront') && has('backend')
+    ? `
+## Before the storefront shows products
+
+The backend starts empty. In the Medusa admin create a region (the storefront's default country is \`pl\`), add products, create a publishable API key and put it into \`storefront/.env\` as \`NUXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY\`.
+`
+    : ''
+}${
+    has('cms') && has('storefront')
+      ? `
+## Connecting the CMS to the storefront
+
+Create a document in the CMS collection "Service Users", copy its API key into \`storefront/.env\` as \`NUXT_PAYLOAD_PREVIEW_API_KEY\`. The shared secrets are already identical in both \`.env\` files.
+`
+      : ''
+  }
+## What is not covered
+
+Production deployment, third-party accounts, and content: this is a development setup.
+`;
+}

@@ -1,0 +1,53 @@
+name: Generated projects
+
+# Generates a project from the REAL pinned starter commits, installs it and builds every service (#11).
+# Slower than `CI`, so it runs when the CLI or the template manifest changes, nightly (to notice a starter or a
+# registry breaking a pin), and on demand. Not covered yet: starting the services against PostgreSQL/Redis.
+on:
+  pull_request:
+    paths: ['src/core/**', 'src/modules/**', '.github/workflows/generated-projects.yml']
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-and-build:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: shop-with-cms
+            command: create generated --with-cms
+            services: storefront backend cms
+          - project: cms
+            command: cms create generated
+            services: cms
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Generate (step "generate")
+        working-directory: ${{ runner.temp }}
+        run: node "$GITHUB_WORKSPACE/dist/cli.js" ${{ matrix.command }} --yes
+      - name: Doctor, environment only (step "doctor")
+        working-directory: ${{ runner.temp }}/generated
+        run: node "$GITHUB_WORKSPACE/dist/cli.js" doctor --offline --json
+      - name: Build every service (step "build")
+        working-directory: ${{ runner.temp }}/generated
+        run: |
+          for service in ${{ matrix.services }}; do
+            echo "::group::build $service"
+            (cd "$service" && pnpm build)
+            echo "::endgroup::"
+          done
